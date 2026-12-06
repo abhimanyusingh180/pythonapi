@@ -62,3 +62,20 @@ class TransactionStore:
 
     def list_failed(self) -> List[TransactionRecord]:
         return self.list(status=TransactionStatus.FAILED)
+
+    def find_successful_create_by_idempotency_key(
+        self, idempotency_key: str
+    ) -> Optional[TransactionRecord]:
+        with self._lock:
+            matches = [
+                r
+                for r in self._records.values()
+                if r.operation == "create_order"
+                and r.idempotency_key == idempotency_key
+                and r.status == TransactionStatus.SUCCESS
+            ]
+            if not matches:
+                return None
+            # Return most recent
+            matches.sort(key=lambda r: r.updated_at, reverse=True)
+            return matches[0].model_copy(deep=True)

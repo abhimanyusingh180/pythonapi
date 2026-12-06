@@ -9,6 +9,8 @@ def _parse_status_codes(value: str) -> List[int]:
 
 @dataclass
 class Settings:
+    app_name: str = os.getenv("APP_NAME", "order-middleware-mock")
+    api_key: str = os.getenv("API_KEY", "")  # If empty, auth is disabled (local dev)
     retry_status_codes: List[int] = field(
         default_factory=lambda: _parse_status_codes(
             os.getenv("RETRY_STATUS_CODES", "408,429,500,502,503,504")
@@ -21,6 +23,7 @@ class Settings:
     failed_transactions_file: str = os.getenv(
         "FAILED_TRANSACTIONS_FILE", "data/failed_transactions.json"
     )
+    callback_timeout_seconds: float = float(os.getenv("CALLBACK_TIMEOUT_SECONDS", "5.0"))
 
 
 settings = Settings()

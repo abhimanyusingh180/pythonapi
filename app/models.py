@@ -20,8 +20,18 @@ class OrderStatus(str, Enum):
 
 class OrderItem(BaseModel):
     sku: str = Field(..., min_length=1, description="Product SKU")
+    name: Optional[str] = Field(default=None, description="Product name")
     quantity: int = Field(..., ge=1, description="Quantity ordered")
     unit_price: float = Field(..., ge=0, description="Unit price")
+
+
+class Address(BaseModel):
+    line1: Optional[str] = None
+    line2: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    postal_code: Optional[str] = None
+    country: Optional[str] = None
 
 
 class MockBehavior(BaseModel):
@@ -44,10 +54,23 @@ class MockBehavior(BaseModel):
 
 
 class OrderCreateRequest(BaseModel):
+    external_order_id: Optional[str] = Field(
+        default=None,
+        description="External system order ID (e.g. Salesforce Order ID).",
+    )
     customer_id: str = Field(..., min_length=1)
+    customer_name: Optional[str] = None
+    customer_email: Optional[str] = None
     items: List[OrderItem] = Field(..., min_length=1)
     currency: str = Field(default="USD", min_length=3, max_length=3)
+    shipping_address: Optional[Address] = None
+    billing_address: Optional[Address] = None
     notes: Optional[str] = None
+    callback_url: Optional[str] = Field(
+        default=None,
+        description="Optional callback URL to notify when order status changes.",
+    )
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     mock: Optional[MockBehavior] = Field(
         default=None,
         description="Testing-only controls to simulate upstream failures/retries.",
@@ -56,10 +79,17 @@ class OrderCreateRequest(BaseModel):
 
 class Order(BaseModel):
     order_id: str
+    external_order_id: Optional[str] = None
     customer_id: str
+    customer_name: Optional[str] = None
+    customer_email: Optional[str] = None
     items: List[OrderItem]
     currency: str
+    shipping_address: Optional[Address] = None
+    billing_address: Optional[Address] = None
     notes: Optional[str] = None
+    callback_url: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
     total_amount: float
     status: OrderStatus
     created_at: str
@@ -70,8 +100,10 @@ class OrderCreateResponse(BaseModel):
     success: bool
     order: Optional[Order] = None
     transaction_id: str
+    correlation_id: str
     attempts: int
     message: str
+    idempotent_replay: bool = False
 
 
 class OrderStatusResponse(BaseModel):
@@ -79,9 +111,16 @@ class OrderStatusResponse(BaseModel):
     order_id: str
     status: Optional[OrderStatus] = None
     transaction_id: str
+    correlation_id: str
     attempts: int
     message: str
     order: Optional[Order] = None
+
+
+class OrderStatusUpdateRequest(BaseModel):
+    status: OrderStatus
+    reason: Optional[str] = None
+    notify_callback: bool = True
 
 
 class TransactionStatus(str, Enum):
@@ -93,6 +132,8 @@ class TransactionStatus(str, Enum):
 
 class TransactionRecord(BaseModel):
     transaction_id: str = Field(default_factory=lambda: str(uuid4()))
+    correlation_id: str = Field(default_factory=lambda: str(uuid4()))
+    idempotency_key: Optional[str] = None
     operation: str  # e.g. "create_order", "get_order_status"
     payload: Dict[str, Any]
     status: TransactionStatus = TransactionStatus.PENDING
@@ -100,6 +141,7 @@ class TransactionRecord(BaseModel):
     last_status_code: Optional[int] = None
     last_error: Optional[str] = None
     response: Optional[Dict[str, Any]] = None
+    resource_id: Optional[str] = None  # e.g. order_id
     created_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -109,3 +151,9 @@ class TransactionRecord(BaseModel):
 
     def touch(self) -> None:
         self.updated_at = datetime.now(timezone.utc).isoformat()
+
+
+class ErrorResponse(BaseModel):
+    success: bool = False
+    error: Dict[str, Any]
+    correlation_id: Optional[str] = None

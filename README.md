@@ -1,26 +1,33 @@
-# Order Middleware Mock API
+# Order Middleware Mock API (Salesforce-friendly)
 
-A small Python (FastAPI) project that mocks an order middleware service with:
+A Python (FastAPI) middleware-style mock service for testing integrations (e.g. Salesforce -> Middleware -> ERP/OMS).
 
-- **Order creation API** (`POST /api/orders`)
-- **Order status API** (`GET /api/orders/{order_id}/status`)
+It provides:
+
+- **Order creation API** (`POST /api/v1/orders`)
+- **Order status API** (`GET /api/v1/orders/{order_id}/status`)
+- **Order details API** (`GET /api/v1/orders/{order_id}`)
+- **Order status update simulation** (`PATCH /api/v1/orders/{order_id}/status`) for demo flows
 - **Retry handling** for configurable upstream HTTP status codes (exponential backoff)
-- **Failed transaction tracking** and endpoints to retry failed transactions
+- **Failed transaction tracking** and manual retry endpoints
+- **Optional API key auth** (`X-API-Key`)
+- **Idempotency support** for order creation (`Idempotency-Key`)
+- **Correlation IDs** (`X-Correlation-Id` / `X-Request-Id`) for traceability
+- **Optional callback webhook** on status updates (`callback_url` in create order)
 
-The project simulates an upstream order system internally, so you can test retry and failure handling in a single running service.
+The upstream system is simulated internally, so you can test retries/failures in one deployable service.
 
 ## Project structure
 
 ```text
 Middleware/
   app/
-    __init__.py
-    config.py            # Retry/status-code configuration
-    main.py              # FastAPI app and API endpoints
-    mock_upstream.py     # Mock upstream order system (supports simulated failures)
+    config.py            # Env-based settings (retry/auth/etc.)
+    main.py              # FastAPI app and endpoints
+    mock_upstream.py     # Mock upstream order system (simulated failures/status updates)
     models.py            # Pydantic models
     retry_handler.py     # Retry logic (configurable status codes + backoff)
-    transaction_store.py # JSON-backed failed/success transaction store
+    transaction_store.py # JSON-backed transaction store
   data/
     failed_transactions.json  # Created at runtime
   .env.example
@@ -29,87 +36,103 @@ Middleware/
   README.md
 ```
 
-## Requirements
-
-- Python 3.10+ (recommended)
-
-## Setup
-
-From the `Middleware` folder:
+## Run locally
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-```
-
-Optional: copy `.env.example` to `.env` and adjust values (the app also works with defaults).
-
-## Run
-
-```powershell
 python run.py
 ```
 
-Or:
+API:
+- `http://127.0.0.1:8000/health`
+- `http://127.0.0.1:8000/docs`
 
-```powershell
-uvicorn app.main:app --reload
-```
+## Deploy (Render)
 
-The API will be available at:
+- **Build command:** `pip install -r requirements.txt`
+- **Start command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- **Root directory:** repo root (leave blank)
 
-- API base: `http://127.0.0.1:8000`
-- Swagger UI: `http://127.0.0.1:8000/docs`
-- Health check: `http://127.0.0.1:8000/health`
+## Environment variables (optional)
 
-## Configuration (retry behavior)
+All have defaults.
 
-Configured via environment variables (see `.env.example`):
+- `API_KEY` - if set, requests must include `X-API-Key: <value>` (recommended for hosted demos)
+- `RETRY_STATUS_CODES` (default `408,429,500,502,503,504`)
+- `MAX_RETRIES` (default `3`)
+- `RETRY_BACKOFF_SECONDS` (default `1.0`)
+- `RETRY_BACKOFF_MULTIPLIER` (default `2.0`)
+- `REQUEST_TIMEOUT_SECONDS` (default `5.0`)
+- `FAILED_TRANSACTIONS_FILE` (default `data/failed_transactions.json`)
+- `CALLBACK_TIMEOUT_SECONDS` (default `5.0`)
 
-- `RETRY_STATUS_CODES` (default: `408,429,500,502,503,504`)
-  - Upstream status codes that should be retried automatically.
-- `MAX_RETRIES` (default: `3`)
-  - Number of retries after the initial attempt (total attempts = `1 + MAX_RETRIES`).
-- `RETRY_BACKOFF_SECONDS` (default: `1.0`)
-  - Initial delay before the first retry.
-- `RETRY_BACKOFF_MULTIPLIER` (default: `2.0`)
-  - Backoff multiplier applied after each retry.
-- `REQUEST_TIMEOUT_SECONDS` (default: `5.0`)
-  - Reserved for real HTTP upstream calls/timeouts.
-- `FAILED_TRANSACTIONS_FILE` (default: `data/failed_transactions.json`)
-  - JSON file where transaction records are stored.
+## Salesforce integration (mock middleware) flow
 
-## API overview
+Typical pattern:
 
-### Create order (mock)
+1. **Salesforce (Apex callout / Named Credential)** calls `POST /api/v1/orders`
+2. Middleware returns `order_id`, `transaction_id`, `correlation_id`, and status
+3. Salesforce polls `GET /api/v1/orders/{order_id}/status` (or stores `order_id`)
+4. For demo/testing, you can simulate ERP status progression via `PATCH /api/v1/orders/{order_id}/status`
+5. If `callback_url` was provided, middleware sends a best-effort webhook when status changes
 
-`POST /api/orders`
+### Recommended headers from Salesforce
 
-Example body:
+- `Content-Type: application/json`
+- `X-API-Key: <your-key>` (if `API_KEY` is configured)
+- `Idempotency-Key: <unique-key>` (recommended for create order; prevents duplicates on retries)
+- `X-Correlation-Id: <salesforce-trace-id>` (optional but useful)
+
+## API examples
+
+### 1) Create order (realistic payload)
+
+`POST /api/v1/orders`
 
 ```json
 {
-  "customer_id": "CUST-1001",
+  "external_order_id": "SF-ORDER-000123",
+  "customer_id": "001xx000003NGSAAA4",
+  "customer_name": "Acme Corp",
+  "customer_email": "ops@acme.example",
   "currency": "USD",
-  "notes": "Test order",
   "items": [
-    { "sku": "SKU-APPLE-01", "quantity": 2, "unit_price": 19.99 },
-    { "sku": "SKU-CASE-01", "quantity": 1, "unit_price": 9.99 }
-  ]
+    {
+      "sku": "SKU-1001",
+      "name": "Widget A",
+      "quantity": 2,
+      "unit_price": 49.99
+    }
+  ],
+  "shipping_address": {
+    "line1": "123 Main St",
+    "city": "Dallas",
+    "state": "TX",
+    "postal_code": "75001",
+    "country": "US"
+  },
+  "notes": "Created from Salesforce",
+  "callback_url": "https://example.com/webhook/order-status",
+  "metadata": {
+    "source": "salesforce",
+    "opportunity_id": "006xx000001234AAA"
+  }
 }
 ```
 
-#### Simulate upstream failures (to test retries)
+### 2) Simulate upstream failure + retry (testing)
 
-You can pass an optional `mock` field to simulate upstream failures:
+Add `mock` to the create request:
 
 ```json
 {
-  "customer_id": "CUST-1001",
+  "external_order_id": "SF-ORDER-000124",
+  "customer_id": "001xx000003NGSAAA4",
   "currency": "USD",
   "items": [
-    { "sku": "SKU-APPLE-01", "quantity": 1, "unit_price": 19.99 }
+    { "sku": "SKU-1001", "quantity": 1, "unit_price": 49.99 }
   ],
   "mock": {
     "fail_with_status": 503,
@@ -118,107 +141,32 @@ You can pass an optional `mock` field to simulate upstream failures:
 }
 ```
 
-This tells the mock upstream to return `503` for the first 2 attempts, then succeed.
-With default settings (`MAX_RETRIES=3`), the middleware will retry and the request should succeed.
+With default settings, the middleware retries and succeeds (response includes `attempts`).
 
-If you set `fail_times` higher than the allowed retries (e.g. `fail_times=5`), the request will fail after retries and the transaction will be recorded as **FAILED**.
+### 3) Check order status
 
-### Get order status (mock)
+`GET /api/v1/orders/{order_id}/status`
 
-`GET /api/orders/{order_id}/status`
+### 4) Simulate ERP status update (and callback)
 
-For testing retry behavior on status lookups, you can use query params:
+`PATCH /api/v1/orders/{order_id}/status`
 
-- `fail_with_status` (e.g. `500`)
-- `fail_times` (e.g. `2`)
-
-Example:
-
-```text
-GET /api/orders/<order_id>/status?fail_with_status=500&fail_times=1
-```
-
-### Failed transactions and manual retry
-
-- `GET /api/transactions` - list all transactions (optional `?status=FAILED`)
-- `GET /api/transactions/failed` - list failed transactions only
-- `POST /api/transactions/{transaction_id}/retry` - retry a specific failed transaction
-- `POST /api/transactions/retry-all` - retry all failed transactions
-
-By default, `retry-all` only retries transactions whose last failure status code is in the configured `RETRY_STATUS_CODES`. You can override with:
-
-```text
-POST /api/transactions/retry-all?only_retryable_status_codes=false
-```
-
-## PowerShell test examples
-
-### 1) Successful order creation
-
-```powershell
-$body = @{
-  customer_id = "CUST-1001"
-  currency = "USD"
-  items = @(
-    @{ sku = "SKU-1"; quantity = 2; unit_price = 10.50 }
-  )
-} | ConvertTo-Json -Depth 5
-
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/orders" -ContentType "application/json" -Body $body
-```
-
-### 2) Order creation that fails twice with 503 then succeeds (retry demo)
-
-```powershell
-$body = @{
-  customer_id = "CUST-1002"
-  currency = "USD"
-  items = @(
-    @{ sku = "SKU-2"; quantity = 1; unit_price = 25.00 }
-  )
-  mock = @{
-    fail_with_status = 503
-    fail_times = 2
-  }
-} | ConvertTo-Json -Depth 5
-
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/orders" -ContentType "application/json" -Body $body
-```
-
-### 3) Order creation that exhausts retries and is stored as failed
-
-```powershell
-$body = @{
-  customer_id = "CUST-1003"
-  currency = "USD"
-  items = @(
-    @{ sku = "SKU-3"; quantity = 1; unit_price = 99.00 }
-  )
-  mock = @{
-    fail_with_status = 500
-    fail_times = 10
-  }
-} | ConvertTo-Json -Depth 5
-
-try {
-  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/orders" -ContentType "application/json" -Body $body
-} catch {
-  $_.ErrorDetails.Message
+```json
+{
+  "status": "SHIPPED",
+  "reason": "Carrier picked up package",
+  "notify_callback": true
 }
 ```
 
-### 4) List failed transactions and retry one
+### 5) View / retry failed transactions
 
-```powershell
-Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/transactions/failed"
-
-# Replace <transaction_id> with an actual failed transaction id
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/transactions/<transaction_id>/retry"
-```
+- `GET /api/v1/transactions/failed`
+- `POST /api/v1/transactions/{transaction_id}/retry`
+- `POST /api/v1/transactions/retry-all`
 
 ## Notes
 
-- This is a mock/demo middleware. The "upstream" is simulated in-process.
-- Retry logic is applied to configured status codes (default includes common transient failures like `429` and `5xx`).
-- Failed transactions are persisted to `data/failed_transactions.json` so they can be inspected and retried.
-- For real upstream integrations, you would replace the mock upstream calls with HTTP client calls and add idempotency keys for safe order-create retries.
+- This is a mock/demo middleware. Upstream is simulated in-process.
+- Failed transactions are stored in `data/failed_transactions.json` (ephemeral on some free hosts).
+- For real production integrations, use persistent storage (DB), real auth (OAuth/JWT/mTLS), idempotent downstream calls, and structured observability.
