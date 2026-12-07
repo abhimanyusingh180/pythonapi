@@ -20,6 +20,7 @@ from app.models import (
     TransactionStatus,
 )
 from app.retry_handler import execute_with_retry
+from app.salesforce_client import SalesforceClient
 from app.transaction_store import TransactionStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -27,17 +28,18 @@ logger = logging.getLogger("order-middleware")
 
 app = FastAPI(
     title="Order Middleware Mock API",
-    version="2.0.0",
+    version="2.1.0",
     description=(
         "Mock middleware service for order creation and order status lookups. "
         "Designed for Salesforce/external system integration testing. "
         "Includes API-key auth (optional), idempotency, retry handling for configurable "
-        "upstream status codes, failed-transaction tracking, and callback notifications."
+        "upstream status codes, failed-transaction tracking, and Salesforce push/webhook callbacks."
     ),
 )
 
 upstream = MockUpstreamService()
 store = TransactionStore(settings.failed_transactions_file)
+salesforce_client = SalesforceClient(settings)
 
 
 def require_api_key(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")) -> None:
@@ -73,10 +75,12 @@ def health() -> dict:
     return {
         "status": "ok",
         "service": settings.app_name,
-        "version": "2.0.0",
+        "version": "2.1.0",
         "retry_status_codes": settings.retry_status_codes,
         "max_retries": settings.max_retries,
         "auth_enabled": bool(settings.api_key),
+        "salesforce_callback_mode": settings.salesforce_callback_mode,
+        "salesforce_push_configured": salesforce_client.is_configured_for_push(),
     }
 
 
@@ -129,6 +133,19 @@ def _send_callback(callback_url: str, payload: dict) -> None:
             logger.info("Callback POST %s -> %s", callback_url, resp.status_code)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Callback POST failed for %s: %s", callback_url, exc)
+
+
+def _push_to_salesforce(order: dict, event_type: str, correlation_id: str) -> None:
+    """Best-effort push to Salesforce (Platform Event / direct update)."""
+    try:
+        result = salesforce_client.push_order_status_update(
+            order=order,
+            correlation_id=correlation_id,
+            event_type=event_type,
+        )
+        logger.info("Salesforce push result: %s", result)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Salesforce push failed: %s", exc)
 
 
 def _build_order_callback_payload(order: dict, event_type: str, correlation_id: str) -> dict:
@@ -345,8 +362,12 @@ def update_order_status(
     """Simulate an upstream/ERP status update for an order.
 
     Useful for Salesforce integration demos: create an order, then update its status
-    to PROCESSING/SHIPPED/etc. If the order has a callback_url and notify_callback is
-    true, a best-effort callback POST is sent.
+    to PROCESSING/SHIPPED/etc.
+
+    Push behavior depends on SALESFORCE_CALLBACK_MODE:
+    - webhook: POSTs status callback to order.callback_url (if present)
+    - salesforce_platform_event / salesforce_direct_update: pushes update to Salesforce
+    - none: no outbound push
     """
     result = upstream.update_order_status(order_id, status=request.status, reason=request.reason)
     if not result.ok:
@@ -354,18 +375,29 @@ def update_order_status(
         raise HTTPException(status_code=status_code, detail=result.error or "Failed to update order status")
 
     order = result.body or {}
-    callback_url = order.get("callback_url")
+    mode = settings.salesforce_callback_mode
     callback_scheduled = False
-    if request.notify_callback and callback_url:
-        payload = _build_order_callback_payload(order, event_type="order.status.changed", correlation_id=correlation_id)
-        background_tasks.add_task(_send_callback, callback_url, payload)
-        callback_scheduled = True
+    salesforce_push_scheduled = False
+
+    if request.notify_callback:
+        if mode == "webhook":
+            callback_url = order.get("callback_url")
+            if callback_url:
+                payload = _build_order_callback_payload(order, event_type="order.status.changed", correlation_id=correlation_id)
+                background_tasks.add_task(_send_callback, callback_url, payload)
+                callback_scheduled = True
+        elif mode in ("salesforce_platform_event", "salesforce_direct_update"):
+            background_tasks.add_task(_push_to_salesforce, order, "order.status.changed", correlation_id)
+            salesforce_push_scheduled = True
+        # mode == "none" => no outbound push
 
     return {
         "success": True,
         "message": "Order status updated.",
         "correlation_id": correlation_id,
+        "callback_mode": mode,
         "callback_scheduled": callback_scheduled,
+        "salesforce_push_scheduled": salesforce_push_scheduled,
         "order": order,
     }
 

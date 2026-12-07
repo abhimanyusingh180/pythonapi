@@ -67,16 +67,43 @@ All have defaults.
 - `REQUEST_TIMEOUT_SECONDS` (default `5.0`)
 - `FAILED_TRANSACTIONS_FILE` (default `data/failed_transactions.json`)
 - `CALLBACK_TIMEOUT_SECONDS` (default `5.0`)
+- `SALESFORCE_CALLBACK_MODE` (`webhook` default, or `salesforce_platform_event`, `salesforce_direct_update`, `none`)
+- `SF_LOGIN_URL`, `SF_CLIENT_ID`, `SF_USERNAME`, `SF_PRIVATE_KEY` / `SF_PRIVATE_KEY_FILE`, `SF_API_VERSION`, `SF_PLATFORM_EVENT_NAME` (for Salesforce push modes)
 
 ## Salesforce integration (mock middleware) flow
 
-Typical pattern:
-
+### Option A (recommended to start): Salesforce pulls status (polling)
 1. **Salesforce (Apex callout / Named Credential)** calls `POST /api/v1/orders`
 2. Middleware returns `order_id`, `transaction_id`, `correlation_id`, and status
 3. Salesforce polls `GET /api/v1/orders/{order_id}/status` (or stores `order_id`)
 4. For demo/testing, you can simulate ERP status progression via `PATCH /api/v1/orders/{order_id}/status`
-5. If `callback_url` was provided, middleware sends a best-effort webhook when status changes
+
+### Option B: Middleware pushes status updates to Salesforce (Platform Event)
+Set `SALESFORCE_CALLBACK_MODE=salesforce_platform_event` and configure:
+
+- `SF_LOGIN_URL` (e.g. `https://login.salesforce.com` or `https://test.salesforce.com`)
+- `SF_CLIENT_ID` (Connected App consumer key)
+- `SF_USERNAME` (integration user)
+- `SF_PRIVATE_KEY` (PEM private key, JWT Bearer flow) or `SF_PRIVATE_KEY_FILE`
+- `SF_API_VERSION` (default `v60.0`)
+- `SF_PLATFORM_EVENT_NAME` (default `Order_Status_Update__e`)
+
+When `PATCH /api/v1/orders/{order_id}/status` is called, the middleware will (best-effort) publish a Platform Event to Salesforce with fields:
+- `External_Order_Id__c`
+- `Middleware_Order_Id__c`
+- `Status__c`
+- `Correlation_Id__c`
+- `Event_Type__c`
+- `Message__c`
+
+> You can rename these fields in `app/salesforce_client.py` to match your Salesforce Platform Event schema.
+
+### Option C: Middleware direct-updates Salesforce Order (simple alternative)
+Set `SALESFORCE_CALLBACK_MODE=salesforce_direct_update` and configure the same Salesforce auth vars.
+The middleware will `PATCH` the Salesforce Order record using `external_order_id` as the Salesforce Order Id. (Field mapping is in `app/salesforce_client.py`.)
+
+### Webhook mode (generic)
+`SALESFORCE_CALLBACK_MODE=webhook` (default): if an order has `callback_url`, status updates trigger a POST to that URL.
 
 ### Recommended headers from Salesforce
 

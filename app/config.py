@@ -25,5 +25,18 @@ class Settings:
     )
     callback_timeout_seconds: float = float(os.getenv("CALLBACK_TIMEOUT_SECONDS", "5.0"))
 
+    # Push-to-Salesforce settings (optional)
+    # Modes: none | webhook | salesforce_platform_event | salesforce_direct_update
+    salesforce_callback_mode: str = os.getenv("SALESFORCE_CALLBACK_MODE", "webhook").strip().lower()
+    sf_login_url: str = os.getenv("SF_LOGIN_URL", "https://login.salesforce.com").rstrip("/")
+    sf_client_id: str = os.getenv("SF_CLIENT_ID", "")
+    sf_username: str = os.getenv("SF_USERNAME", "")
+    sf_private_key: str = os.getenv("SF_PRIVATE_KEY", "").replace("\\n", "\n")
+    sf_private_key_file: str = os.getenv("SF_PRIVATE_KEY_FILE", "")
+    sf_api_version: str = os.getenv("SF_API_VERSION", "v60.0")
+    sf_platform_event_name: str = os.getenv("SF_PLATFORM_EVENT_NAME", "Order_Status_Update__e")
+    sf_order_object: str = os.getenv("SF_ORDER_OBJECT", "Order")
+    sf_timeout_seconds: float = float(os.getenv("SF_TIMEOUT_SECONDS", "10.0"))
+
 
 settings = Settings()

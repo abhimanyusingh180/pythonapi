@@ -3,3 +3,5 @@ uvicorn>=0.34.0
 pydantic>=2.10.4
 httpx>=0.28.1
 python-dotenv>=1.0.1
+PyJWT>=2.8.0
+cryptography>=42.0.0
